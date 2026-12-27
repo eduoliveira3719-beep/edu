@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   BarChart3,
   FileSpreadsheet,
@@ -13,16 +13,64 @@ import {
   Truck,
   TrendingUp,
   MessageCircle,
+  RefreshCw,
+  Download,
+  ClipboardCheck,
 } from 'lucide-react';
+import { AdminInventoryManager } from './AdminInventoryManager';
 import { SavedQuote } from '../types';
 import { TOP_BRAZIL_CITIES } from '../data/brazilCities';
 import { buildWhatsAppQuoteMessage, getWhatsAppUrl } from '../utils/calculator';
+import {
+  checkAdminStatus,
+  fetchProtectedVideoBlobUrl,
+  fetchServerQuotes,
+  loginServerAdmin,
+  setupServerAdmin,
+  updateServerQuoteStatus,
+} from '../services/api';
 
 interface AdminDashboardProps {
   isOpen: boolean;
   onClose: () => void;
   savedQuotes: SavedQuote[];
   onUpdateQuotes: (quotes: SavedQuote[]) => void;
+  onOpenInventoryLink?: (code: string) => void;
+  onOpenInventoryPortal?: () => void;
+}
+
+const ADMIN_CRED_STORAGE_KEY = 'tnk_admin_cred_v1';
+
+interface StoredAdminCredential {
+  email: string;
+  saltHex: string;
+  hashHex: string;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function hashPasswordWithSalt(password: string, saltHex: string): Promise<string> {
+  const data = new TextEncoder().encode(`${saltHex}:${password}`);
+  const digest = await window.crypto.subtle.digest('SHA-256', data);
+  return bytesToHex(new Uint8Array(digest));
+}
+
+function loadStoredCredential(): StoredAdminCredential | null {
+  try {
+    const raw = localStorage.getItem(ADMIN_CRED_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredAdminCredential;
+    if (parsed?.email && parsed?.saltHex && parsed?.hashHex) {
+      return parsed;
+    }
+  } catch {
+    // Ignore malformed storage
+  }
+  return null;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -30,29 +78,207 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onClose,
   savedQuotes,
   onUpdateQuotes,
+  onOpenInventoryLink,
+  onOpenInventoryPortal,
 }) => {
-  // Authentication state
+  // Authentication state (never pre-filled, never hardcoded; token held strictly in memory)
+  const [serverMode, setServerMode] = useState<boolean | null>(null);
+  const [serverConfigured, setServerConfigured] = useState<boolean>(false);
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [storedCredential, setStoredCredential] = useState<StoredAdminCredential | null>(() =>
+    loadStoredCredential()
+  );
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
-  const [adminEmail, setAdminEmail] = useState<string>('admin@tnk.com.br');
-  const [adminPassword, setAdminPassword] = useState<string>('admin123');
+  const [adminEmail, setAdminEmail] = useState<string>('');
+  const [adminPassword, setAdminPassword] = useState<string>('');
+  const [confirmPassword, setConfirmPassword] = useState<string>('');
   const [authError, setAuthError] = useState<string>('');
+  const [syncError, setSyncError] = useState<string>('');
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
   // Admin tabs (zero pricing/coupons tabs)
-  const [activeTab, setActiveTab] = useState<'kpis' | 'quotes' | 'cities'>('kpis');
+  const [activeTab, setActiveTab] = useState<'kpis' | 'quotes' | 'inventory' | 'cities'>('quotes');
 
   // Search in quotes
   const [quoteSearch, setQuoteSearch] = useState<string>('');
   const [selectedQuoteForReview, setSelectedQuoteForReview] = useState<SavedQuote | null>(null);
+  const [activeVideoBlobUrl, setActiveVideoBlobUrl] = useState<string | null>(null);
+  const [isLoadingVideo, setIsLoadingVideo] = useState<boolean>(false);
+
+  const loadQuotesFromServer = useCallback(
+    async (token: string) => {
+      setIsSyncing(true);
+      setSyncError('');
+      const res = await fetchServerQuotes(token);
+      setIsSyncing(false);
+      if (res.unauthorized) {
+        setIsAuthenticated(false);
+        setAdminToken(null);
+        setAuthError('Sessão expirada. Faça login novamente.');
+        return;
+      }
+      if (res.ok && res.quotes) {
+        onUpdateQuotes(res.quotes);
+      } else if (res.error) {
+        setSyncError(res.error);
+      }
+    },
+    [onUpdateQuotes]
+  );
+
+  // Detect whether Hostinger PHP API is available whenever modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    void checkAdminStatus().then((status) => {
+      if (cancelled) return;
+      setServerMode(status.apiAvailable);
+      setServerConfigured(status.configured);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
+
+  // Refresh immediately when opened while authenticated, and poll every 25s
+  useEffect(() => {
+    if (!isOpen || !isAuthenticated || !serverMode || !adminToken) return;
+    void loadQuotesFromServer(adminToken);
+    const intervalId = window.setInterval(() => {
+      void loadQuotesFromServer(adminToken);
+    }, 25000);
+    return () => window.clearInterval(intervalId);
+  }, [isOpen, isAuthenticated, serverMode, adminToken, loadQuotesFromServer]);
+
+  // Load protected video blob when reviewing a quote
+  useEffect(() => {
+    let createdBlobUrl: string | null = null;
+    let cancelled = false;
+    const videoUrl = selectedQuoteForReview?.simulation.videoAttachment?.url;
+
+    if (!videoUrl) {
+      setActiveVideoBlobUrl(null);
+      setIsLoadingVideo(false);
+      return;
+    }
+
+    if (videoUrl.startsWith('/api/video.php') && adminToken) {
+      setIsLoadingVideo(true);
+      setActiveVideoBlobUrl(null);
+      void fetchProtectedVideoBlobUrl(adminToken, videoUrl).then((blobUrl) => {
+        if (cancelled) {
+          if (blobUrl) URL.revokeObjectURL(blobUrl);
+          return;
+        }
+        createdBlobUrl = blobUrl;
+        setActiveVideoBlobUrl(blobUrl);
+        setIsLoadingVideo(false);
+      });
+    } else {
+      setActiveVideoBlobUrl(videoUrl);
+      setIsLoadingVideo(false);
+    }
+
+    return () => {
+      cancelled = true;
+      if (createdBlobUrl) {
+        URL.revokeObjectURL(createdBlobUrl);
+      }
+    };
+  }, [selectedQuoteForReview, adminToken]);
 
   if (!isOpen) return null;
 
-  const handleLogin = (e: React.FormEvent) => {
+  const isConfigured = serverMode ? serverConfigured : !!storedCredential;
+
+  const handleSetupAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (adminEmail === 'admin@tnk.com.br' && adminPassword === 'admin123') {
+    setAuthError('');
+
+    const normalizedEmail = adminEmail.trim().toLowerCase();
+    if (!normalizedEmail) {
+      setAuthError('Informe um e-mail válido.');
+      return;
+    }
+    if (adminPassword.length < 8) {
+      setAuthError('A senha deve ter pelo menos 8 caracteres.');
+      return;
+    }
+    if (adminPassword !== confirmPassword) {
+      setAuthError('As senhas não coincidem.');
+      return;
+    }
+
+    if (serverMode) {
+      const res = await setupServerAdmin(normalizedEmail, adminPassword);
+      if (!res.ok || !res.token) {
+        setAuthError(res.error || 'Não foi possível salvar as credenciais.');
+        return;
+      }
+      setServerConfigured(true);
+      setAdminToken(res.token);
+      setAdminPassword('');
+      setConfirmPassword('');
       setIsAuthenticated(true);
+      await loadQuotesFromServer(res.token);
+      return;
+    }
+
+    const saltBytes = new Uint8Array(16);
+    window.crypto.getRandomValues(saltBytes);
+    const saltHex = bytesToHex(saltBytes);
+    const hashHex = await hashPasswordWithSalt(adminPassword, saltHex);
+
+    const newCred: StoredAdminCredential = {
+      email: normalizedEmail,
+      saltHex,
+      hashHex,
+    };
+
+    try {
+      localStorage.setItem(ADMIN_CRED_STORAGE_KEY, JSON.stringify(newCred));
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    setStoredCredential(newCred);
+    setAdminPassword('');
+    setConfirmPassword('');
+    setIsAuthenticated(true);
+  };
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+
+    const normalizedEmail = adminEmail.trim().toLowerCase();
+
+    if (serverMode) {
+      const res = await loginServerAdmin(normalizedEmail, adminPassword);
+      if (!res.ok || !res.token) {
+        setAuthError(res.error || 'E-mail ou senha incorretos.');
+        return;
+      }
+      setAdminToken(res.token);
+      setAdminPassword('');
+      setIsAuthenticated(true);
+      await loadQuotesFromServer(res.token);
+      return;
+    }
+
+    if (!storedCredential) {
+      setAuthError('Nenhuma credencial configurada.');
+      return;
+    }
+
+    const candidateHash = await hashPasswordWithSalt(adminPassword, storedCredential.saltHex);
+
+    if (normalizedEmail === storedCredential.email && candidateHash === storedCredential.hashHex) {
+      setIsAuthenticated(true);
+      setAdminPassword('');
       setAuthError('');
     } else {
-      setAuthError('Credenciais incorretas. Use admin@tnk.com.br / admin123');
+      setAuthError('E-mail ou senha incorretos.');
     }
   };
 
@@ -112,13 +338,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     document.body.removeChild(link);
   };
 
-  const handleMarkAsAttended = (quoteId: string) => {
+  const handleMarkAsAttended = async (quoteId: string) => {
+    if (serverMode && adminToken) {
+      await updateServerQuoteStatus(adminToken, quoteId, 'Atendido');
+    }
     const updated = savedQuotes.map((q) =>
       q.id === quoteId ? { ...q, status: 'Atendido' as const } : q
     );
     onUpdateQuotes(updated);
     try {
-      localStorage.setItem('tnk_saved_quotes', JSON.stringify(updated));
+      localStorage.setItem('tnk_saved_quotes_v2', JSON.stringify(updated));
     } catch {
       // Ignore
     }
@@ -138,20 +367,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <h2 className="text-lg font-black text-white flex items-center gap-2">
                 Painel Administrativo TNK
                 <span className="text-[10px] bg-[#ff6a00]/20 text-[#ff6a00] px-2 py-0.5 rounded-full font-bold uppercase border border-[#ff6a00]/30">
-                  Orçamentos & Vídeos
+                  Gestão & Inventário
                 </span>
               </h2>
               <p className="text-xs text-gray-400">
-                Solicitações recebidas, comentários de clientes, vídeos e rotas
+                Orçamentos, vídeos, inventário digital e rotas
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
+            {isAuthenticated && serverMode && adminToken && (
+              <button
+                onClick={() => void loadQuotesFromServer(adminToken)}
+                disabled={isSyncing}
+                className="px-3 py-1.5 rounded-lg bg-[#222634] hover:bg-[#2c3245] text-xs font-semibold text-gray-200 flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                title="Atualizar orçamentos e vídeos"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-[#ff6a00] ${isSyncing ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">{isSyncing ? 'Atualizando...' : 'Atualizar'}</span>
+              </button>
+            )}
             {isAuthenticated && (
               <button
-                onClick={() => setIsAuthenticated(false)}
-                className="px-3 py-1.5 rounded-lg bg-[#222634] hover:bg-[#2c3245] text-xs font-semibold text-gray-300 flex items-center gap-1.5 transition"
+                onClick={() => {
+                  setIsAuthenticated(false);
+                  setAdminToken(null);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-[#222634] hover:bg-[#2c3245] text-xs font-semibold text-gray-300 flex items-center gap-1.5 transition cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Sair</span>
@@ -170,16 +413,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {/* Content body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">
           {!isAuthenticated ? (
-            /* Login Screen */
+            /* Login or First-Run Setup Screen */
             <div className="max-w-md mx-auto py-12">
               <div className="p-8 rounded-3xl bg-[#171922] border border-[#2c3142] text-center space-y-6">
                 <div className="w-14 h-14 rounded-2xl bg-[#ff6a00]/15 text-[#ff6a00] flex items-center justify-center mx-auto">
                   <Lock className="w-7 h-7" />
                 </div>
                 <div>
-                  <h3 className="text-xl font-bold text-white">Acesso Restrito</h3>
+                  <h3 className="text-xl font-bold text-white">
+                    {isConfigured ? 'Acesso Restrito' : 'Configurar Acesso Administrativo'}
+                  </h3>
                   <p className="text-xs text-gray-400 mt-1">
-                    Digite suas credenciais de administrador da TNK Transportes
+                    {isConfigured
+                      ? 'Digite seu e-mail e senha de administrador da TNK Transportes'
+                      : serverMode
+                      ? 'Primeiro acesso: defina o e-mail e uma senha forte para proteger o painel administrativo no servidor'
+                      : 'Primeiro acesso: defina o e-mail e uma senha forte para proteger este painel neste dispositivo'}
                   </p>
                 </div>
 
@@ -189,7 +438,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 )}
 
-                <form onSubmit={handleLogin} className="space-y-4 text-left">
+                <form
+                  onSubmit={isConfigured ? handleLogin : handleSetupAdmin}
+                  className="space-y-4 text-left"
+                >
                   <div>
                     <label className="text-xs font-bold uppercase tracking-wider text-gray-400 block mb-1">
                       E-mail do Administrador
@@ -198,8 +450,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       type="email"
                       value={adminEmail}
                       onChange={(e) => setAdminEmail(e.target.value)}
+                      placeholder="seu@email.com.br"
+                      autoComplete="username"
                       required
-                      className="w-full bg-[#11131a] border border-[#2c3040] rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none focus:border-[#ff6a00]"
+                      className="w-full bg-[#11131a] border border-[#2c3040] rounded-xl px-4 py-2.5 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-[#ff6a00]"
                     />
                   </div>
                   <div>
@@ -210,21 +464,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       type="password"
                       value={adminPassword}
                       onChange={(e) => setAdminPassword(e.target.value)}
+                      placeholder={isConfigured ? '••••••••' : 'Mínimo de 8 caracteres'}
+                      autoComplete={isConfigured ? 'current-password' : 'new-password'}
                       required
-                      className="w-full bg-[#11131a] border border-[#2c3040] rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none focus:border-[#ff6a00]"
+                      className="w-full bg-[#11131a] border border-[#2c3040] rounded-xl px-4 py-2.5 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-[#ff6a00]"
                     />
                   </div>
+                  {!isConfigured && (
+                    <div>
+                      <label className="text-xs font-bold uppercase tracking-wider text-gray-400 block mb-1">
+                        Confirmar Senha
+                      </label>
+                      <input
+                        type="password"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Repita a senha"
+                        autoComplete="new-password"
+                        required
+                        className="w-full bg-[#11131a] border border-[#2c3040] rounded-xl px-4 py-2.5 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-[#ff6a00]"
+                      />
+                    </div>
+                  )}
                   <button
                     type="submit"
-                    className="w-full py-3 rounded-xl bg-[#ff6a00] hover:bg-[#e65f00] text-white font-bold text-sm transition shadow-lg shadow-[#ff6a00]/30"
+                    className="w-full py-3 rounded-xl bg-[#ff6a00] hover:bg-[#e65f00] text-white font-bold text-sm transition shadow-lg shadow-[#ff6a00]/30 cursor-pointer"
                   >
-                    Entrar no Painel
+                    {isConfigured ? 'Entrar no Painel' : 'Salvar Credenciais e Entrar'}
                   </button>
                 </form>
-
-                <div className="pt-2 text-[11px] text-gray-500">
-                  Dica de teste rápido: E-mail: <strong className="text-gray-300">admin@tnk.com.br</strong> / Senha: <strong className="text-gray-300">admin123</strong>
-                </div>
               </div>
             </div>
           ) : (
@@ -233,8 +501,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {/* Tabs Navigation */}
               <div className="flex items-center gap-2 border-b border-[#232735] pb-3 overflow-x-auto no-scrollbar">
                 {[
-                  { id: 'kpis', label: 'Dashboard & Métricas', icon: BarChart3 },
                   { id: 'quotes', label: `Orçamentos & Vídeos (${savedQuotes.length})`, icon: Video },
+                  { id: 'inventory', label: 'Inventário Digital', icon: ClipboardCheck },
+                  { id: 'kpis', label: 'Dashboard & Métricas', icon: BarChart3 },
                   { id: 'cities', label: 'Cidades Atendidas', icon: MapPin },
                 ].map((tab) => {
                   const Icon = tab.icon;
@@ -242,8 +511,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   return (
                     <button
                       key={tab.id}
-                      onClick={() => setActiveTab(tab.id as 'kpis' | 'quotes' | 'cities')}
-                      className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap transition ${
+                      onClick={() => setActiveTab(tab.id as 'kpis' | 'quotes' | 'inventory' | 'cities')}
+                      className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap transition cursor-pointer ${
                         isActive
                           ? 'bg-[#ff6a00] text-white shadow-md shadow-[#ff6a00]/25'
                           : 'bg-[#181a24] text-gray-400 hover:text-white border border-[#262a38]'
@@ -255,6 +524,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   );
                 })}
               </div>
+
+              {syncError && (
+                <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-semibold">
+                  {syncError}
+                </div>
+              )}
 
               {/* Tab 1: KPIs & Metrics */}
               {activeTab === 'kpis' && (
@@ -483,15 +758,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         {/* Video Player if client uploaded */}
                         {selectedQuoteForReview.simulation.videoAttachment?.url && (
                           <div className="space-y-2">
-                            <span className="text-xs font-bold uppercase text-[#ff6a00] flex items-center gap-1.5">
-                              <Play className="w-3.5 h-3.5" /> Vídeo Gravado pelo Cliente
-                            </span>
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold uppercase text-[#ff6a00] flex items-center gap-1.5">
+                                <Play className="w-3.5 h-3.5" /> Vídeo Gravado pelo Cliente
+                              </span>
+                              {activeVideoBlobUrl && (
+                                <a
+                                  href={activeVideoBlobUrl}
+                                  download={selectedQuoteForReview.simulation.videoAttachment.name || 'video_mudanca.mp4'}
+                                  className="inline-flex items-center gap-1 text-[11px] font-bold text-gray-300 hover:text-[#ff6a00] transition"
+                                >
+                                  <Download className="w-3.5 h-3.5" /> Baixar Vídeo
+                                </a>
+                              )}
+                            </div>
                             <div className="w-full h-56 bg-black rounded-2xl overflow-hidden border border-[#3b4156] flex items-center justify-center">
-                              <video
-                                src={selectedQuoteForReview.simulation.videoAttachment.url}
-                                controls
-                                className="w-full h-full object-contain"
-                              />
+                              {isLoadingVideo ? (
+                                <span className="text-xs text-gray-400">Carregando vídeo...</span>
+                              ) : activeVideoBlobUrl ? (
+                                <video
+                                  src={activeVideoBlobUrl}
+                                  controls
+                                  className="w-full h-full object-contain"
+                                />
+                              ) : (
+                                <span className="text-xs text-gray-400">Vídeo indisponível nesta sessão.</span>
+                              )}
                             </div>
                           </div>
                         )}
@@ -555,6 +847,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Tab 4: Digital Inventory TNK */}
+              {activeTab === 'inventory' && (
+                <div className="space-y-4">
+                  <div className="p-4 sm:p-5 rounded-2xl bg-[#1a1512] border border-[#ff6a00]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h4 className="text-sm font-bold text-white">
+                        Novo Portal Completo — Inventário Digital TNK
+                      </h4>
+                      <p className="text-xs text-gray-300 mt-0.5">
+                        Contratos por unidade individual, controle de coleta/entrega, ocorrências com foto, equipe RBAC e comprovante PDF.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onOpenInventoryPortal) {
+                          onOpenInventoryPortal();
+                        } else {
+                          window.history.pushState({}, '', '/inventario');
+                          window.dispatchEvent(new PopStateEvent('popstate'));
+                          onClose();
+                        }
+                      }}
+                      className="px-4 py-2.5 rounded-xl bg-[#ff6a00] hover:bg-[#e55f00] text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Abrir Portal Completo (/inventario)
+                    </button>
+                  </div>
+                  <AdminInventoryManager
+                    adminToken={adminToken}
+                    serverMode={serverMode}
+                    onUnauthorized={() => {
+                      setIsAuthenticated(false);
+                      setAdminToken(null);
+                      setAuthError('Sessão expirada. Faça login novamente.');
+                    }}
+                    onOpenClientPreview={onOpenInventoryLink}
+                  />
                 </div>
               )}
 

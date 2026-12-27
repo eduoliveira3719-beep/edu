@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ArrowRight,
   ShieldCheck,
@@ -15,11 +15,16 @@ import { DifferentialsBanner } from './components/DifferentialsBanner';
 import { SimulationWizard } from './components/SimulationWizard';
 import { QuoteResultCard } from './components/QuoteResultCard';
 import { AdminDashboard } from './components/AdminDashboard';
+import { ClientInventoryPage } from './components/ClientInventoryPage';
+import { InventoryAdminPortal } from './components/inventory/InventoryAdminPortal';
+import { ClientContractPortal } from './components/inventory/ClientContractPortal';
 import { FloatingWhatsAppChat } from './components/FloatingWhatsAppChat';
 import { VideoTipsModal } from './components/VideoTipsModal';
 import { QuoteResult, SavedQuote, SimulationData } from './types';
 import { buildMoveQuoteSummary, getWhatsAppUrl } from './utils/calculator';
+import { InventoryRouteMatch, parseInventoryRoute } from './utils/inventory';
 import { DEFAULT_MOVE_ITEMS } from './data/defaultItems';
+import { saveQuoteToServer, ServerQuoteResult } from './services/api';
 
 const INITIAL_SIMULATION: SimulationData = {
   originCity: 'São Paulo',
@@ -57,105 +62,10 @@ const INITIAL_SIMULATION: SimulationData = {
   clientNotes: '',
 };
 
-const SEED_QUOTES: SavedQuote[] = [
-  {
-    id: 'TNK-9841',
-    createdAt: new Date(Date.now() - 3600000 * 4).toISOString(),
-    simulation: {
-      originCity: 'São Paulo',
-      originState: 'SP',
-      destinationCity: 'Rio de Janeiro',
-      destinationState: 'RJ',
-      originPropertyType: 'Apartamento',
-      destinationPropertyType: 'Apartamento',
-      originHasElevator: true,
-      destinationHasElevator: true,
-      originStairsFlights: 0,
-      destinationStairsFlights: 0,
-      items: [],
-      needDisassembly: true,
-      needAssembly: true,
-      packingService: 'Parcial',
-      packSpecificItems: { dishes: true, kitchen: false, decor: false, clothes: true, paintings: false, fragile: true },
-      preferredDate: '2026-11-20',
-      moveType: 'Exclusiva',
-      clientName: 'Eduardo Oliveira',
-      clientPhone: '(38) 98765-4321',
-      videoAttachment: {
-        name: 'tour_apartamento_moema.mp4',
-        size: 14500000,
-        uploadedAt: new Date(Date.now() - 3600000 * 3).toISOString(),
-      },
-    },
-    quote: buildMoveQuoteSummary({
-      originCity: 'São Paulo',
-      originState: 'SP',
-      destinationCity: 'Rio de Janeiro',
-      destinationState: 'RJ',
-      originPropertyType: 'Apartamento',
-      destinationPropertyType: 'Apartamento',
-      originHasElevator: true,
-      destinationHasElevator: true,
-      originStairsFlights: 0,
-      destinationStairsFlights: 0,
-      items: [],
-      needDisassembly: true,
-      needAssembly: true,
-      packingService: 'Parcial',
-      packSpecificItems: { dishes: true, kitchen: false, decor: false, clothes: true, paintings: false, fragile: true },
-      preferredDate: '2026-11-20',
-      moveType: 'Exclusiva',
-    }),
-    status: 'Vídeo Recebido',
-  },
-  {
-    id: 'TNK-9820',
-    createdAt: new Date(Date.now() - 3600000 * 24).toISOString(),
-    simulation: {
-      originCity: 'Curitiba',
-      originState: 'PR',
-      destinationCity: 'Florianópolis',
-      destinationState: 'SC',
-      originPropertyType: 'Casa',
-      destinationPropertyType: 'Apartamento',
-      originHasElevator: false,
-      destinationHasElevator: true,
-      originStairsFlights: 2,
-      destinationStairsFlights: 0,
-      items: [],
-      needDisassembly: false,
-      needAssembly: false,
-      packingService: 'Nenhuma',
-      packSpecificItems: { dishes: false, kitchen: false, decor: false, clothes: false, paintings: false, fragile: false },
-      preferredDate: '2026-11-25',
-      moveType: 'Compartilhada',
-      clientName: 'Mariana Silveira',
-      clientPhone: '(41) 99123-8877',
-    },
-    quote: buildMoveQuoteSummary({
-      originCity: 'Curitiba',
-      originState: 'PR',
-      destinationCity: 'Florianópolis',
-      destinationState: 'SC',
-      originPropertyType: 'Casa',
-      destinationPropertyType: 'Apartamento',
-      originHasElevator: false,
-      destinationHasElevator: true,
-      originStairsFlights: 2,
-      destinationStairsFlights: 0,
-      items: [],
-      needDisassembly: false,
-      needAssembly: false,
-      packingService: 'Nenhuma',
-      packSpecificItems: { dishes: false, kitchen: false, decor: false, clothes: false, paintings: false, fragile: false },
-      preferredDate: '2026-11-25',
-      moveType: 'Compartilhada',
-    }),
-    status: 'Novo',
-  },
-];
-
 export default function App() {
+  const [inventoryRoute, setInventoryRoute] = useState<InventoryRouteMatch>(() =>
+    parseInventoryRoute(window.location.pathname)
+  );
   const [currentView, setCurrentView] = useState<'home' | 'simulation' | 'result'>('home');
   const [isAdminOpen, setIsAdminOpen] = useState<boolean>(false);
   const [isVideoTipsOpen, setIsVideoTipsOpen] = useState<boolean>(false);
@@ -164,7 +74,12 @@ export default function App() {
   const [currentSimulation, setCurrentSimulation] = useState<SimulationData>(INITIAL_SIMULATION);
   const [calculatedQuote, setCalculatedQuote] = useState<QuoteResult | null>(null);
 
-  // Quotes history with LocalStorage persistence
+  // Active quote tracking (prevents duplicate records when attaching video/comments)
+  const activeQuoteIdRef = useRef<string | undefined>(undefined);
+  const activeEditTokenRef = useRef<string | undefined>(undefined);
+  const inFlightCreateRef = useRef<Promise<void> | null>(null);
+
+  // Quotes history with LocalStorage persistence (empty by default, no sample client records)
   const [savedQuotes, setSavedQuotes] = useState<SavedQuote[]>(() => {
     try {
       const saved = localStorage.getItem('tnk_saved_quotes_v2');
@@ -172,16 +87,64 @@ export default function App() {
     } catch {
       // Ignore
     }
-    return SEED_QUOTES;
+    return [];
   });
 
-  // Check ?autostart=1 support
+  // Check ?autostart=1 and ?admin=1 / #admin support + popstate for /inventario*
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') {
-      setCurrentView('simulation');
-    }
+    const syncRoute = () => {
+      setInventoryRoute(parseInventoryRoute(window.location.pathname));
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('autostart') === '1') {
+        setCurrentView('simulation');
+      }
+      if (params.get('admin') === '1' || window.location.hash === '#admin') {
+        setIsAdminOpen(true);
+      }
+    };
+
+    syncRoute();
+    window.addEventListener('popstate', syncRoute);
+    return () => window.removeEventListener('popstate', syncRoute);
   }, []);
+
+  const handleGoHome = () => {
+    if (inventoryRoute.mode !== 'none') {
+      window.history.pushState({}, '', '/');
+      setInventoryRoute({ mode: 'none' });
+    }
+    setCurrentView('home');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenInventoryPortal = () => {
+    window.history.pushState({}, '', '/inventario');
+    setInventoryRoute({ mode: 'admin' });
+    setIsAdminOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenInventoryRoute = (code: string) => {
+    const cleanCode = code.trim().toUpperCase();
+    window.history.pushState({}, '', `/inventario/${cleanCode}`);
+    setInventoryRoute({ mode: 'legacy_code', code: cleanCode });
+    setIsAdminOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const upsertLocalQuote = (record: SavedQuote, replaceId?: string) => {
+    setSavedQuotes((prev) => {
+      const filtered = replaceId && replaceId !== record.id ? prev.filter((q) => q.id !== replaceId) : prev;
+      const idx = filtered.findIndex((q) => q.id === record.id);
+      const updated = idx >= 0 ? filtered.map((q) => (q.id === record.id ? record : q)) : [record, ...filtered];
+      try {
+        localStorage.setItem('tnk_saved_quotes_v2', JSON.stringify(updated));
+      } catch {
+        // Ignore
+      }
+      return updated;
+    });
+  };
 
   // Complete simulation handler
   const handleSimulationComplete = (data: SimulationData) => {
@@ -189,60 +152,120 @@ export default function App() {
     const result = buildMoveQuoteSummary(data);
     setCalculatedQuote(result);
 
-    const newQuote: SavedQuote = {
-      id: `TNK-${Math.floor(1000 + Math.random() * 9000)}`,
+    const localId = `TNK-${Math.floor(1000 + Math.random() * 9000)}`;
+    activeQuoteIdRef.current = localId;
+    activeEditTokenRef.current = undefined;
+
+    const initialRecord: SavedQuote = {
+      id: localId,
       createdAt: new Date().toISOString(),
       simulation: data,
       quote: result,
       status: data.videoAttachment ? 'Vídeo Recebido' : 'Aguardando Vídeo',
     };
+    upsertLocalQuote(initialRecord);
 
-    const updated = [newQuote, ...savedQuotes];
-    setSavedQuotes(updated);
-    try {
-      localStorage.setItem('tnk_saved_quotes_v2', JSON.stringify(updated));
-    } catch {
-      // Ignore
-    }
+    const createPromise = saveQuoteToServer({
+      simulation: data,
+      quote: result,
+      status: initialRecord.status,
+    })
+      .then((res) => {
+        if (res.apiAvailable && res.id && res.editToken) {
+          activeQuoteIdRef.current = res.id;
+          activeEditTokenRef.current = res.editToken;
+          if (res.record) {
+            upsertLocalQuote(res.record, localId);
+          }
+        }
+      })
+      .finally(() => {
+        if (inFlightCreateRef.current === createPromise) {
+          inFlightCreateRef.current = null;
+        }
+      });
+
+    inFlightCreateRef.current = createPromise;
 
     setCurrentView('result');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Save / Update quote from Result Card
-  const handleSaveQuoteFromCard = (sim: SimulationData, quote: QuoteResult) => {
+  // Save / Update quote from Result Card (comments, phone, video upload)
+  const handleSaveQuoteFromCard = async (
+    sim: SimulationData,
+    quote: QuoteResult,
+    options?: { videoFile?: File | null; status?: SavedQuote['status'] }
+  ): Promise<ServerQuoteResult> => {
     setCurrentSimulation(sim);
-    const newQuote: SavedQuote = {
-      id: `TNK-${Math.floor(1000 + Math.random() * 9000)}`,
+
+    if (inFlightCreateRef.current) {
+      await inFlightCreateRef.current;
+    }
+
+    const prevId = activeQuoteIdRef.current;
+    const currentId = prevId || `TNK-${Math.floor(1000 + Math.random() * 9000)}`;
+    activeQuoteIdRef.current = currentId;
+
+    const targetStatus: SavedQuote['status'] =
+      options?.status || (sim.videoAttachment || options?.videoFile ? 'Vídeo Recebido' : 'Enviado no WhatsApp');
+
+    const localRecord: SavedQuote = {
+      id: currentId,
       createdAt: new Date().toISOString(),
       simulation: sim,
       quote,
-      status: sim.videoAttachment ? 'Vídeo Recebido' : 'Enviado no WhatsApp',
+      status: targetStatus,
     };
-    const updated = [newQuote, ...savedQuotes];
-    setSavedQuotes(updated);
-    try {
-      localStorage.setItem('tnk_saved_quotes_v2', JSON.stringify(updated));
-    } catch {
-      // Ignore
+    upsertLocalQuote(localRecord);
+
+    const res = await saveQuoteToServer({
+      id: activeEditTokenRef.current ? currentId : undefined,
+      editToken: activeEditTokenRef.current,
+      simulation: sim,
+      quote,
+      status: targetStatus,
+      videoFile: options?.videoFile,
+    });
+
+    if (res.apiAvailable && res.id && res.editToken) {
+      activeQuoteIdRef.current = res.id;
+      activeEditTokenRef.current = res.editToken;
+      if (res.record) {
+        upsertLocalQuote(res.record, prevId);
+      }
     }
+
+    return res;
   };
+
+  if (inventoryRoute.mode === 'admin') {
+    return <InventoryAdminPortal onGoHome={handleGoHome} />;
+  }
+
+  if (inventoryRoute.mode === 'client_token' && inventoryRoute.token) {
+    return <ClientContractPortal clientToken={inventoryRoute.token} onGoHome={handleGoHome} />;
+  }
+
+  const isLegacyInventory = inventoryRoute.mode === 'legacy_code' && !!inventoryRoute.code;
 
   return (
     <div className="min-h-screen bg-[#0b0c10] text-[#f0f2f5] flex flex-col font-sans selection:bg-[#ff6a00] selection:text-white">
       {/* Top Header */}
-      <Header
-        onOpenAdmin={() => setIsAdminOpen(true)}
-        onGoHome={() => setCurrentView('home')}
-      />
+      <Header onGoHome={handleGoHome} />
 
       {/* Differentials Top Marquee / Compact Strip */}
-      <DifferentialsBanner compact />
+      {!isLegacyInventory && <DifferentialsBanner compact />}
 
       {/* Main View Router */}
       <main className="flex-1">
-        {/* VIEW 1: HOME SCREEN (TELA INICIAL) */}
-        {currentView === 'home' && (
+        {/* VIEW 0: LEGACY CUSTOMER DIGITAL INVENTORY (/inventario/CODIGO) */}
+        {isLegacyInventory && inventoryRoute.code ? (
+          <ClientInventoryPage code={inventoryRoute.code} onGoHome={handleGoHome} />
+        ) : (
+          <>
+            {/* VIEW 1: HOME SCREEN (TELA INICIAL) */}
+            {currentView === 'home' && (
           <div className="space-y-12 pb-16">
             {/* Hero Section */}
             <section className="relative pt-10 sm:pt-16 pb-12 sm:pb-20 px-4 max-w-5xl mx-auto text-center">
@@ -422,6 +445,8 @@ export default function App() {
             onSaveQuote={handleSaveQuoteFromCard}
           />
         )}
+          </>
+        )}
       </main>
 
       {/* Video Tips Modal (antes de iniciar a simulação) */}
@@ -441,6 +466,8 @@ export default function App() {
         onClose={() => setIsAdminOpen(false)}
         savedQuotes={savedQuotes}
         onUpdateQuotes={setSavedQuotes}
+        onOpenInventoryLink={handleOpenInventoryRoute}
+        onOpenInventoryPortal={handleOpenInventoryPortal}
       />
 
       {/* Footer */}
@@ -452,17 +479,21 @@ export default function App() {
             <span>Mudanças Transportes & Logística Ltda.</span>
           </div>
 
-          <div className="flex items-center gap-4 text-gray-400">
+          <div className="flex flex-wrap items-center justify-center gap-4 text-gray-400">
             <span>Orçamento Transparente</span>
             <span>•</span>
             <span>Sem Surpresas</span>
             <span>•</span>
-            <button
-              onClick={() => setIsAdminOpen(true)}
-              className="text-[#ff6a00] hover:underline font-bold"
+            <a
+              href="/inventario"
+              onClick={(e) => {
+                e.preventDefault();
+                handleOpenInventoryPortal();
+              }}
+              className="text-gray-300 hover:text-[#ff6a00] font-semibold transition"
             >
-              Área do Administrador
-            </button>
+              Inventário Digital
+            </a>
           </div>
         </div>
         <p className="mt-4 text-gray-600">
@@ -470,8 +501,8 @@ export default function App() {
         </p>
       </footer>
 
-      {/* Floating WhatsApp Quick Chat Button & Pop-up */}
-      <FloatingWhatsAppChat />
+      {/* Floating WhatsApp Quick Chat Button & Pop-up (hidden on focused client checklist route) */}
+      {!isLegacyInventory && <FloatingWhatsAppChat />}
     </div>
   );
 }

@@ -1,13 +1,12 @@
 import React, { useState } from 'react';
-import { Truck, MessageCircle, Download, ShieldCheck, Settings, Phone } from 'lucide-react';
+import { MessageCircle, Download } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface HeaderProps {
-  onOpenAdmin: () => void;
   onGoHome: () => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({ onOpenAdmin, onGoHome }) => {
+export const Header: React.FC<HeaderProps> = ({ onGoHome }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSModal, setShowIOSModal] = useState(false);
 
@@ -78,16 +77,6 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAdmin, onGoHome }) => {
             <MessageCircle className="w-4 h-4 fill-current" />
             <span className="hidden sm:inline">Falar no WhatsApp</span>
             <span className="sm:hidden">WhatsApp</span>
-          </button>
-
-          {/* Admin area button */}
-          <button
-            onClick={onOpenAdmin}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#16181f] hover:bg-[#232733] text-gray-300 hover:text-white text-xs font-medium border border-[#2c3140] transition"
-            title="Acesso Administrativo"
-          >
-            <Settings className="w-3.5 h-3.5 text-[#ff6a00]" />
-            <span className="hidden sm:inline">Painel Admin</span>
           </button>
         </div>
       </div>

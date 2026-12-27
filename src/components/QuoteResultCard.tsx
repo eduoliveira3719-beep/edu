@@ -19,18 +19,23 @@ import {
   RotateCcw,
   Share2,
 } from 'lucide-react';
-import { QuoteResult, SimulationData } from '../types';
+import { QuoteResult, SavedQuote, SimulationData } from '../types';
 import {
   buildWhatsAppQuoteMessage,
   getWhatsAppUrl,
   TNK_WHATSAPP_DISPLAY,
 } from '../utils/calculator';
+import { ServerQuoteResult } from '../services/api';
 
 interface QuoteResultCardProps {
   simulation: SimulationData;
   quote: QuoteResult;
   onRestart: () => void;
-  onSaveQuote: (simulation: SimulationData, quote: QuoteResult) => void;
+  onSaveQuote: (
+    simulation: SimulationData,
+    quote: QuoteResult,
+    options?: { videoFile?: File | null; status?: SavedQuote['status'] }
+  ) => Promise<ServerQuoteResult | void>;
 }
 
 const SPECIFIC_PACKING_NAMES: Array<{ key: keyof SimulationData['packSpecificItems']; label: string }> = [
@@ -79,37 +84,53 @@ export const QuoteResultCard: React.FC<QuoteResultCardProps> = ({
       : simulation.videoAttachment || null,
   });
 
-  // Handle Video Selection
-  const handleVideoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Handle Video Selection & Upload to Server
+  const handleVideoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setVideoError('');
     const file = e.target.files?.[0];
     if (file) {
-      if (!file.type.startsWith('video/')) {
+      const hasVideoMime = file.type.startsWith('video/');
+      const hasVideoExt = /\.(mp4|mov|webm|m4v|3gp|mkv)$/i.test(file.name);
+      if (!hasVideoMime && !hasVideoExt) {
         setVideoError('Por favor, selecione um arquivo de vídeo válido (MP4, WebM ou MOV).');
         return;
       }
-      setIsVideoUploading(true);
-      const url = URL.createObjectURL(file);
-      setVideoFile(file);
-      setVideoUrl(url);
+      if (file.size > 100 * 1024 * 1024) {
+        setVideoError('Vídeo muito grande (máximo 100 MB). Você ainda pode enviar diretamente no WhatsApp.');
+        return;
+      }
 
-      setTimeout(() => {
-        setIsVideoUploading(false);
+      setIsVideoUploading(true);
+      setVideoUploadSuccess(false);
+      const localUrl = URL.createObjectURL(file);
+      setVideoFile(file);
+      setVideoUrl(localUrl);
+
+      const updatedSim: SimulationData = {
+        ...simulation,
+        clientName: clientName.trim() || undefined,
+        clientPhone: clientPhone.trim() || undefined,
+        clientNotes: clientNotes.trim() || undefined,
+        videoAttachment: {
+          name: file.name,
+          size: file.size,
+          url: localUrl,
+          uploadedAt: new Date().toISOString(),
+        },
+      };
+
+      const res = await onSaveQuote(updatedSim, quote, {
+        videoFile: file,
+        status: 'Vídeo Recebido',
+      });
+
+      setIsVideoUploading(false);
+      if (res && res.apiAvailable && res.error) {
+        setVideoUploadSuccess(false);
+        setVideoError(`${res.error} Você ainda pode enviá-lo direto na conversa do WhatsApp.`);
+      } else {
         setVideoUploadSuccess(true);
-        const updatedSim: SimulationData = {
-          ...simulation,
-          clientName: clientName.trim() || undefined,
-          clientPhone: clientPhone.trim() || undefined,
-          clientNotes: clientNotes.trim() || undefined,
-          videoAttachment: {
-            name: file.name,
-            size: file.size,
-            url,
-            uploadedAt: new Date().toISOString(),
-          },
-        };
-        onSaveQuote(updatedSim, quote);
-      }, 600);
+      }
     }
   };
 
@@ -117,12 +138,15 @@ export const QuoteResultCard: React.FC<QuoteResultCardProps> = ({
     setVideoFile(null);
     setVideoUrl(null);
     setVideoUploadSuccess(false);
+    setVideoError('');
   };
 
   // Send everything to TNK WhatsApp (38 99969-2413)
   const handleSendAllToWhatsApp = () => {
     const updatedSim = buildUpdatedSimulation();
-    onSaveQuote(updatedSim, quote);
+    void onSaveQuote(updatedSim, quote, {
+      status: videoUploadSuccess ? 'Vídeo Recebido' : 'Enviado no WhatsApp',
+    });
 
     const message = buildWhatsAppQuoteMessage(updatedSim, quote, {
       hasVideoAttached: videoUploadSuccess,
@@ -149,7 +173,7 @@ export const QuoteResultCard: React.FC<QuoteResultCardProps> = ({
     }
 
     const updatedSim = buildUpdatedSimulation();
-    onSaveQuote(updatedSim, quote);
+    void onSaveQuote(updatedSim, quote, { status: 'Vídeo Recebido' });
 
     const message = buildWhatsAppQuoteMessage(updatedSim, quote, {
       hasVideoAttached: true,
@@ -243,6 +267,7 @@ export const QuoteResultCard: React.FC<QuoteResultCardProps> = ({
                 type="text"
                 value={clientName}
                 onChange={(e) => setClientName(e.target.value)}
+                onBlur={() => void onSaveQuote(buildUpdatedSimulation(), quote, { status: videoUploadSuccess ? 'Vídeo Recebido' : 'Aguardando Vídeo' })}
                 placeholder="Ex: Maria Souza"
                 className="w-full bg-[#11131a] border border-[#2f3548] rounded-xl px-4 py-3 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-[#ff6a00]"
               />
@@ -256,6 +281,7 @@ export const QuoteResultCard: React.FC<QuoteResultCardProps> = ({
                 type="tel"
                 value={clientPhone}
                 onChange={(e) => setClientPhone(e.target.value)}
+                onBlur={() => void onSaveQuote(buildUpdatedSimulation(), quote, { status: videoUploadSuccess ? 'Vídeo Recebido' : 'Aguardando Vídeo' })}
                 placeholder="(38) 99999-9999"
                 className="w-full bg-[#11131a] border border-[#2f3548] rounded-xl px-4 py-3 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-[#ff6a00]"
               />
@@ -271,6 +297,7 @@ export const QuoteResultCard: React.FC<QuoteResultCardProps> = ({
               rows={3}
               value={clientNotes}
               onChange={(e) => setClientNotes(e.target.value)}
+              onBlur={() => void onSaveQuote(buildUpdatedSimulation(), quote, { status: videoUploadSuccess ? 'Vídeo Recebido' : 'Aguardando Vídeo' })}
               placeholder="Comente aqui detalhes extras: horários do condomínio, dificuldade de acesso, objetos especiais ou qualquer observação que queira enviar no orçamento..."
               className="w-full bg-[#11131a] border border-[#2f3548] rounded-xl px-4 py-3 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-[#ff6a00] resize-y"
             />
@@ -366,9 +393,9 @@ export const QuoteResultCard: React.FC<QuoteResultCardProps> = ({
                 />
               </div>
               <div className="flex-1 text-left space-y-2">
-                <div className="flex items-center gap-2 text-green-400 font-bold text-sm">
+                <div className={`flex items-center gap-2 font-bold text-sm ${isVideoUploading ? 'text-[#ff6a00]' : 'text-green-400'}`}>
                   <FileCheck className="w-5 h-5" />
-                  <span>Vídeo pronto para envio!</span>
+                  <span>{isVideoUploading ? 'Enviando vídeo para a central da TNK...' : 'Vídeo pronto e enviado para a equipe TNK!'}</span>
                 </div>
                 {videoFile && (
                   <p className="text-xs text-gray-300">

@@ -62,12 +62,12 @@ export interface SimulationData {
 
   // Etapa 11: Embalagem de itens específicos
   packSpecificItems: {
-    dishes: boolean; // Louças
-    kitchen: boolean; // Cozinha
-    decor: boolean; // Decoração
-    clothes: boolean; // Roupas
-    paintings: boolean; // Quadros
-    fragile: boolean; // Objetos frágeis
+    dishes: boolean;
+    kitchen: boolean;
+    decor: boolean;
+    clothes: boolean;
+    paintings: boolean;
+    fragile: boolean;
   };
 
   // Etapa 12: Data desejada
@@ -118,4 +118,163 @@ export interface SavedQuote {
   quote: QuoteResult;
   status: 'Novo' | 'Aguardando Vídeo' | 'Vídeo Recebido' | 'Enviado no WhatsApp' | 'Atendido';
   adminNotes?: string;
+}
+
+/* ============================================================================
+ * INVENTÁRIO DIGITAL TNK — v1 (compatibilidade) & v2 (contratos completos)
+ * ==========================================================================*/
+
+export type InventoryStatus = 'em_andamento' | 'finalizado';
+
+export interface InventoryItem {
+  id: string;
+  itemNumber: number;
+  description: string;
+  collected: boolean;
+  collectedAt?: string | null;
+  conditionNote: string;
+  received: boolean;
+  receivedAt?: string | null;
+}
+
+export interface DigitalInventory {
+  id: string;
+  code: string;
+  clientName: string;
+  originCity: string;
+  destinationCity: string;
+  collectionDate: string;
+  status: InventoryStatus;
+  items: InventoryItem[];
+  createdAt: string;
+  updatedAt: string;
+  finalizedAt?: string | null;
+  finalizedByName?: string | null;
+  reopenedAt?: string | null;
+}
+
+export type TnkRole = 'admin' | 'staff';
+
+export interface StaffPermissions {
+  canCreateContracts: boolean;
+  canEditItems: boolean;
+  canToggleCollection: boolean;
+  canUncheckCollection: boolean;
+  canReleaseDelivery: boolean;
+  canManageOccurrences: boolean;
+  canReopenContract: boolean;
+}
+
+export interface TnkUserProfile {
+  id: string;
+  name: string;
+  email: string;
+  role: TnkRole;
+  active: boolean;
+  permissions: StaffPermissions;
+  createdAt: string;
+}
+
+export type ContractStatus =
+  | 'rascunho'
+  | 'coleta_em_andamento'
+  | 'em_transporte'
+  | 'entrega_em_andamento'
+  | 'finalizado';
+
+export type InventoryCategory =
+  | 'Móveis'
+  | 'Eletrodomésticos'
+  | 'Eletrônicos'
+  | 'Caixas'
+  | 'Objetos Decorativos'
+  | 'Utensílios'
+  | 'Outros';
+
+export interface InventoryUnit {
+  id: string;
+  unitNumber: number;
+  label: string;
+  collected: boolean;
+  collectedAt?: string | null;
+  collectedByName?: string | null;
+  collectedByEmail?: string | null;
+  received: boolean;
+  receivedAt?: string | null;
+}
+
+export interface ContractItemGroup {
+  id: string;
+  itemNumber: number;
+  description: string;
+  category: InventoryCategory;
+  quantity: number;
+  conditionNote: string;
+  notes: string;
+  photoIds: string[];
+  units: InventoryUnit[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type OccurrenceType =
+  | 'item_nao_localizado'
+  | 'item_danificado'
+  | 'avaria'
+  | 'quantidade_divergente'
+  | 'outra';
+
+export type OccurrenceStatus = 'aberta' | 'em_analise' | 'resolvida';
+
+export interface InventoryOccurrence {
+  id: string;
+  type: OccurrenceType;
+  itemId?: string | null;
+  unitId?: string | null;
+  itemLabel?: string | null;
+  description: string;
+  photoIds: string[];
+  reportedByRole: 'client' | 'admin' | 'staff';
+  reportedByName: string;
+  status: OccurrenceStatus;
+  resolutionNote?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InventoryHistoryEntry {
+  id: string;
+  action: string;
+  actorRole: 'client' | 'admin' | 'staff';
+  actorName: string;
+  detail: string;
+  timestamp: string;
+}
+
+export interface InventoryContract {
+  id: string;
+  contractNumber: string;
+  clientToken?: string | null;
+  hasClientLink: boolean;
+  clientName: string;
+  clientWhatsapp: string;
+  originCity: string;
+  originAddress: string;
+  destinationCity: string;
+  destinationAddress: string;
+  collectionDate: string;
+  expectedDeliveryDate: string;
+  notes: string;
+  status: ContractStatus;
+  deliveryReleased: boolean;
+  deliveryReleasedAt?: string | null;
+  deliveryReleasedBy?: string | null;
+  items: ContractItemGroup[];
+  occurrences: InventoryOccurrence[];
+  history: InventoryHistoryEntry[];
+  finalizedAt?: string | null;
+  finalizedByName?: string | null;
+  nonWaiverAccepted?: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
