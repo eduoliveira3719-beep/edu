@@ -6,6 +6,9 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -30,10 +33,17 @@ jobs:
       - name: Remove non-site attachments from build output
         run: rm -rf dist/assets/aistudio
 
-      - name: Upload ready-to-upload Hostinger package
-        uses: actions/upload-artifact@v4
+      - name: Create ready-to-upload Hostinger ZIP (with .htaccess)
+        run: |
+          cd dist
+          zip -r ../site-tnk-hostinger.zip .
+          ls -lh ../site-tnk-hostinger.zip
+
+      - name: Publish direct download link in Releases
+        uses: softprops/action-gh-release@v2
         with:
-          name: site-tnk-hostinger
-          path: dist/
-          include-hidden-files: true
-          retention-days: 7
+          tag_name: latest
+          name: Site TNK (Pronto para Hostinger)
+          body: Pacote pronto para enviar e extrair direto em public_html na Hostinger (inclui .htaccess e API PHP).
+          make_latest: "true"
+          files: site-tnk-hostinger.zip
