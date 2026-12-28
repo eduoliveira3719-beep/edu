@@ -278,3 +278,111 @@ export interface InventoryContract {
   createdAt: string;
   updatedAt: string;
 }
+
+export type ContractIntakeStatus = 'pendente' | 'contrato_gerado' | 'convertido';
+
+export type ContractIntakePropertyType = 'Casa' | 'Apartamento' | 'Comercial / Outro';
+
+export type ContractIntakePaymentMethod =
+  | 'pix_40_60'
+  | 'cartao_12x'
+  | 'outro_combinado';
+
+export interface ContractIntakeAddress {
+  zip: string;
+  street: string;
+  number: string;
+  complement: string;
+  neighborhood: string;
+  cityState: string;
+  propertyType: ContractIntakePropertyType;
+  hasElevator: boolean;
+  stairsFloors: number;
+  hasAccessRestriction: boolean;
+  accessRestrictionNote: string;
+}
+
+export interface ContractIntake {
+  id: string;
+  protocol: string;
+  contractNumber?: string | null;
+  status: ContractIntakeStatus;
+  clientName: string;
+  clientCpf: string;
+  clientWhatsapp: string;
+  clientEmail: string;
+  witnessName: string;
+  witnessCpf: string;
+  sameAddressAsCollection: boolean;
+  residentialAddress: string;
+  collection: ContractIntakeAddress;
+  collectionDate: string;
+  delivery: ContractIntakeAddress;
+  deliveryDate: string;
+  deliveryDateTbd: boolean;
+  moveType: 'Exclusiva' | 'Compartilhada';
+  itemsList: string;
+  disassemblyItems: string;
+  agreedTotalValue: number | null;
+  paymentMethod: ContractIntakePaymentMethod;
+  generalNotes: string;
+  lgpdAccepted: boolean;
+  linkedInventoryId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ProposalAddonCategory =
+  | 'mao_de_obra'
+  | 'desmontagem'
+  | 'embalagem'
+  | 'seguranca'
+  | 'acesso'
+  | 'outros';
+
+export type ProposalAddonMode = 'toggle' | 'quantity';
+
+export interface ProposalAddonItem {
+  id: string;
+  title: string;
+  description: string;
+  category: ProposalAddonCategory;
+  mode: ProposalAddonMode;
+  unitLabel: string;
+  unitPrice: number;
+  defaultQty: number;
+  maxQty: number;
+  includedInBase: boolean;
+}
+
+export interface ProposalSelectionEntry {
+  itemId: string;
+  quantity: number;
+}
+
+export type ProposalStatus = 'enviada' | 'visualizada' | 'aceita';
+
+export interface MovingProposal {
+  id: string;
+  code: string;
+  publicToken: string;
+  clientName: string;
+  clientWhatsapp: string;
+  originCity: string;
+  destinationCity: string;
+  moveType: 'Exclusiva' | 'Compartilhada';
+  estimatedDate: string;
+  estimatedDateTbd: boolean;
+  validityDays: number;
+  basePrice: number;
+  baseSummary: string;
+  notes: string;
+  addons: ProposalAddonItem[];
+  status: ProposalStatus;
+  acceptedAt?: string | null;
+  acceptedSelections?: ProposalSelectionEntry[];
+  acceptedTotal?: number | null;
+  acceptedNotes?: string;
+  createdAt: string;
+  updatedAt: string;
+}

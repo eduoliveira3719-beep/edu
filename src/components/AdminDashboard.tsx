@@ -862,21 +862,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         Contratos por unidade individual, controle de coleta/entrega, ocorrências com foto, equipe RBAC e comprovante PDF.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (onOpenInventoryPortal) {
-                          onOpenInventoryPortal();
-                        } else {
-                          window.history.pushState({}, '', '/inventario');
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          window.history.pushState({}, '', '/fechar');
                           window.dispatchEvent(new PopStateEvent('popstate'));
                           onClose();
-                        }
-                      }}
-                      className="px-4 py-2.5 rounded-xl bg-[#ff6a00] hover:bg-[#e55f00] text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      Abrir Portal Completo (/inventario)
-                    </button>
+                        }}
+                        className="px-4 py-2.5 rounded-xl bg-[#222634] hover:bg-[#2c3245] border border-[#32384d] text-gray-200 hover:text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                      >
+                        Link de Fechamento (/fechar)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onOpenInventoryPortal) {
+                            onOpenInventoryPortal();
+                          } else {
+                            window.history.pushState({}, '', '/inventario');
+                            window.dispatchEvent(new PopStateEvent('popstate'));
+                            onClose();
+                          }
+                        }}
+                        className="px-4 py-2.5 rounded-xl bg-[#ff6a00] hover:bg-[#e55f00] text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                      >
+                        Abrir Portal Completo (/inventario)
+                      </button>
+                    </div>
                   </div>
                   <AdminInventoryManager
                     adminToken={adminToken}

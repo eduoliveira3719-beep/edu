@@ -18,11 +18,17 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { ClientInventoryPage } from './components/ClientInventoryPage';
 import { InventoryAdminPortal } from './components/inventory/InventoryAdminPortal';
 import { ClientContractPortal } from './components/inventory/ClientContractPortal';
+import { ContractClosingPage } from './components/ContractClosingPage';
+import { ProposalClientPage } from './components/ProposalClientPage';
+import { ProposalBuilderPreviewPage } from './components/ProposalBuilderPreviewPage';
+import { ProposalsStandalonePortal } from './components/ProposalsStandalonePortal';
 import { FloatingWhatsAppChat } from './components/FloatingWhatsAppChat';
 import { VideoTipsModal } from './components/VideoTipsModal';
 import { QuoteResult, SavedQuote, SimulationData } from './types';
 import { buildMoveQuoteSummary, getWhatsAppUrl } from './utils/calculator';
 import { InventoryRouteMatch, parseInventoryRoute } from './utils/inventory';
+import { isContractClosingPath } from './utils/contractIntake';
+import { isProposalsAdminPath, parseProposalRoute } from './utils/proposals';
 import { DEFAULT_MOVE_ITEMS } from './data/defaultItems';
 import { saveQuoteToServer, ServerQuoteResult } from './services/api';
 
@@ -66,6 +72,15 @@ export default function App() {
   const [inventoryRoute, setInventoryRoute] = useState<InventoryRouteMatch>(() =>
     parseInventoryRoute(window.location.pathname)
   );
+  const [isClosingRoute, setIsClosingRoute] = useState<boolean>(() =>
+    isContractClosingPath(window.location.pathname)
+  );
+  const [proposalRoute, setProposalRoute] = useState<{ matched: boolean; token?: string }>(() =>
+    parseProposalRoute(window.location.pathname)
+  );
+  const [isProposalsAdminRoute, setIsProposalsAdminRoute] = useState<boolean>(() =>
+    isProposalsAdminPath(window.location.pathname)
+  );
   const [currentView, setCurrentView] = useState<'home' | 'simulation' | 'result'>('home');
   const [isAdminOpen, setIsAdminOpen] = useState<boolean>(false);
   const [isVideoTipsOpen, setIsVideoTipsOpen] = useState<boolean>(false);
@@ -94,6 +109,9 @@ export default function App() {
   useEffect(() => {
     const syncRoute = () => {
       setInventoryRoute(parseInventoryRoute(window.location.pathname));
+      setIsClosingRoute(isContractClosingPath(window.location.pathname));
+      setProposalRoute(parseProposalRoute(window.location.pathname));
+      setIsProposalsAdminRoute(isProposalsAdminPath(window.location.pathname));
       const params = new URLSearchParams(window.location.search);
       if (params.get('autostart') === '1') {
         setCurrentView('simulation');
@@ -109,17 +127,33 @@ export default function App() {
   }, []);
 
   const handleGoHome = () => {
-    if (inventoryRoute.mode !== 'none') {
+    if (inventoryRoute.mode !== 'none' || isClosingRoute || proposalRoute.matched || isProposalsAdminRoute) {
       window.history.pushState({}, '', '/');
       setInventoryRoute({ mode: 'none' });
+      setIsClosingRoute(false);
+      setProposalRoute({ matched: false });
+      setIsProposalsAdminRoute(false);
     }
     setCurrentView('home');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenClosingPage = () => {
+    window.history.pushState({}, '', '/fechar');
+    setInventoryRoute({ mode: 'none' });
+    setIsClosingRoute(true);
+    setProposalRoute({ matched: false });
+    setIsProposalsAdminRoute(false);
+    setIsAdminOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleOpenInventoryPortal = () => {
     window.history.pushState({}, '', '/inventario');
     setInventoryRoute({ mode: 'admin' });
+    setIsClosingRoute(false);
+    setProposalRoute({ matched: false });
+    setIsProposalsAdminRoute(false);
     setIsAdminOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -128,6 +162,9 @@ export default function App() {
     const cleanCode = code.trim().toUpperCase();
     window.history.pushState({}, '', `/inventario/${cleanCode}`);
     setInventoryRoute({ mode: 'legacy_code', code: cleanCode });
+    setIsClosingRoute(false);
+    setProposalRoute({ matched: false });
+    setIsProposalsAdminRoute(false);
     setIsAdminOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -238,6 +275,26 @@ export default function App() {
 
     return res;
   };
+
+  if (isProposalsAdminRoute) {
+    return (
+      <ProposalsStandalonePortal
+        onGoHome={handleGoHome}
+        onOpenInventory={handleOpenInventoryPortal}
+      />
+    );
+  }
+
+  if (proposalRoute.matched && proposalRoute.token) {
+    if (proposalRoute.token.toLowerCase() === 'montar') {
+      return <ProposalBuilderPreviewPage onGoHome={handleGoHome} />;
+    }
+    return <ProposalClientPage publicToken={proposalRoute.token} onGoHome={handleGoHome} />;
+  }
+
+  if (isClosingRoute) {
+    return <ContractClosingPage onGoHome={handleGoHome} />;
+  }
 
   if (inventoryRoute.mode === 'admin') {
     return <InventoryAdminPortal onGoHome={handleGoHome} />;
@@ -483,6 +540,17 @@ export default function App() {
             <span>Orçamento Transparente</span>
             <span>•</span>
             <span>Sem Surpresas</span>
+            <span>•</span>
+            <a
+              href="/fechar"
+              onClick={(e) => {
+                e.preventDefault();
+                handleOpenClosingPage();
+              }}
+              className="text-gray-300 hover:text-[#ff6a00] font-semibold transition"
+            >
+              Fechar Orçamento
+            </a>
             <span>•</span>
             <a
               href="/inventario"

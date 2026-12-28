@@ -18,14 +18,23 @@ import {
   MapPin,
   Users,
   FolderKanban,
+  FileText,
+  ReceiptText,
 } from 'lucide-react';
-import { ContractStatus, InventoryContract, TnkUserProfile } from '../../types';
+import { ContractIntake, ContractStatus, InventoryContract, TnkUserProfile } from '../../types';
 import {
   computeContractUnitStats,
   computeDashboardMetrics,
   formatCollectionDate,
   getContractStatusLabel,
 } from '../../utils/inventory';
+import {
+  describePropertyAccess,
+  formatAddressLine,
+  getMoveTypeLabel,
+  suggestContractNumber,
+} from '../../utils/contractIntake';
+import { updateContractIntake } from '../../services/contractIntakeApi';
 import {
   checkInventoryServerStatus,
   createContract,
@@ -37,6 +46,8 @@ import {
 import { ContractFormModal, ContractFormValues } from './ContractFormModal';
 import { ContractWorkspace } from './ContractWorkspace';
 import { TeamManagerPanel } from './TeamManagerPanel';
+import { ContractIntakesPanel } from './ContractIntakesPanel';
+import { ProposalsPanel } from './ProposalsPanel';
 
 interface InventoryAdminPortalProps {
   onGoHome: () => void;
@@ -70,7 +81,7 @@ export const InventoryAdminPortal: React.FC<InventoryAdminPortalProps> = ({ onGo
   const [authError, setAuthError] = useState<string>('');
 
   // Portal state
-  const [activeSection, setActiveSection] = useState<'contracts' | 'team'>('contracts');
+  const [activeSection, setActiveSection] = useState<'contracts' | 'proposals' | 'intakes' | 'team'>('contracts');
   const [contracts, setContracts] = useState<InventoryContract[]>([]);
   const [loadingContracts, setLoadingContracts] = useState<boolean>(false);
   const [listError, setListError] = useState<string>('');
@@ -230,6 +241,62 @@ export const InventoryAdminPortal: React.FC<InventoryAdminPortalProps> = ({ onGo
     });
   };
 
+  const handleCreateInventoryFromIntake = async (intake: ContractIntake) => {
+    if (!token) return;
+    setListError('');
+    const contractNumber =
+      intake.contractNumber || suggestContractNumber(intake.protocol, intake.createdAt);
+    const notesParts: string[] = [
+      `Origem: ${describePropertyAccess(intake.collection)}`,
+      `Destino: ${describePropertyAccess(intake.delivery)}`,
+      `Modalidade: ${getMoveTypeLabel(intake.moveType)}`,
+    ];
+    if (intake.itemsList.trim()) {
+      notesParts.push(`Itens informados no fechamento: ${intake.itemsList.trim()}`);
+    }
+    if (intake.disassemblyItems.trim()) {
+      notesParts.push(`Desmontagem/montagem: ${intake.disassemblyItems.trim()}`);
+    }
+    if (intake.generalNotes.trim()) {
+      notesParts.push(`Observações: ${intake.generalNotes.trim()}`);
+    }
+
+    const res = await createContract(token, {
+      clientName: intake.clientName,
+      contractNumber,
+      clientWhatsapp: intake.clientWhatsapp,
+      originCity: intake.collection.cityState,
+      originAddress: formatAddressLine(intake.collection),
+      destinationCity: intake.delivery.cityState,
+      destinationAddress: formatAddressLine(intake.delivery),
+      collectionDate: intake.collectionDate,
+      expectedDeliveryDate: intake.deliveryDateTbd ? '' : intake.deliveryDate,
+      notes: notesParts.join(' | '),
+    });
+
+    if (res.unauthorized) {
+      handleUnauthorized();
+      return;
+    }
+    if (!res.ok || !res.contract) {
+      setListError(res.error || 'Não foi possível criar o inventário digital a partir deste fechamento.');
+      return;
+    }
+
+    const createdContract = res.contract;
+    setContracts((prev) => [createdContract, ...prev]);
+
+    void updateContractIntake(token, {
+      id: intake.id,
+      status: 'convertido',
+      contractNumber,
+      linkedInventoryId: createdContract.id,
+    });
+
+    setActiveSection('contracts');
+    setSelectedContractId(createdContract.id);
+  };
+
   const metrics = useMemo(() => computeDashboardMetrics(contracts), [contracts]);
 
   const filteredContracts = useMemo(() => {
@@ -304,6 +371,36 @@ export const InventoryAdminPortal: React.FC<InventoryAdminPortalProps> = ({ onGo
                   <FolderKanban className="w-3.5 h-3.5" />
                   Contratos
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSection('proposals');
+                    setSelectedContractId(null);
+                  }}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                    activeSection === 'proposals'
+                      ? 'bg-[#ff6a00] text-white'
+                      : 'text-gray-300 hover:text-white hover:bg-[#181b26]'
+                  }`}
+                >
+                  <ReceiptText className="w-3.5 h-3.5" />
+                  Propostas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSection('intakes');
+                    setSelectedContractId(null);
+                  }}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                    activeSection === 'intakes'
+                      ? 'bg-[#ff6a00] text-white'
+                      : 'text-gray-300 hover:text-white hover:bg-[#181b26]'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  Fechamentos
+                </button>
                 {currentUser.role === 'admin' && (
                   <button
                     type="button"
@@ -366,15 +463,15 @@ export const InventoryAdminPortal: React.FC<InventoryAdminPortalProps> = ({ onGo
         </div>
 
         {/* Mobile Section Switcher when logged in */}
-        {token && currentUser && currentUser.role === 'admin' && (
-          <div className="md:hidden border-t border-[#202433] px-4 py-2 flex items-center gap-2">
+        {token && currentUser && (
+          <div className="md:hidden border-t border-[#202433] px-3 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             <button
               type="button"
               onClick={() => {
                 setActiveSection('contracts');
                 setSelectedContractId(null);
               }}
-              className={`flex-1 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+              className={`flex-1 min-w-fit px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
                 activeSection === 'contracts'
                   ? 'bg-[#ff6a00] text-white'
                   : 'bg-[#141721] text-gray-300'
@@ -386,18 +483,50 @@ export const InventoryAdminPortal: React.FC<InventoryAdminPortalProps> = ({ onGo
             <button
               type="button"
               onClick={() => {
-                setActiveSection('team');
+                setActiveSection('proposals');
                 setSelectedContractId(null);
               }}
-              className={`flex-1 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
-                activeSection === 'team'
+              className={`flex-1 min-w-fit px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                activeSection === 'proposals'
                   ? 'bg-[#ff6a00] text-white'
                   : 'bg-[#141721] text-gray-300'
               }`}
             >
-              <Users className="w-3.5 h-3.5" />
-              Equipe TNK
+              <ReceiptText className="w-3.5 h-3.5" />
+              Propostas
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveSection('intakes');
+                setSelectedContractId(null);
+              }}
+              className={`flex-1 min-w-fit px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                activeSection === 'intakes'
+                  ? 'bg-[#ff6a00] text-white'
+                  : 'bg-[#141721] text-gray-300'
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Fechamentos
+            </button>
+            {currentUser.role === 'admin' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSection('team');
+                  setSelectedContractId(null);
+                }}
+                className={`flex-1 min-w-fit px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  activeSection === 'team'
+                    ? 'bg-[#ff6a00] text-white'
+                    : 'bg-[#141721] text-gray-300'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                Equipe
+              </button>
+            )}
           </div>
         )}
       </header>
@@ -421,14 +550,22 @@ export const InventoryAdminPortal: React.FC<InventoryAdminPortalProps> = ({ onGo
                 <p className="leading-relaxed text-amber-100/85">
                   O Inventário Digital TNK usa banco de dados persistente, autenticação protegida e upload de fotos no servidor PHP da Hostinger (sem depender do navegador como banco de dados). Após publicar a pasta <strong className="text-white">dist/</strong> na Hostinger, o login e os contratos ficam ativos automaticamente.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => void refreshStatus()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 font-semibold text-amber-200 cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  Testar conexão novamente
-                </button>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void refreshStatus()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 font-semibold text-amber-200 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Testar conexão novamente
+                  </button>
+                  <a
+                    href="/proposta/montar"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#ff6a00] hover:bg-[#e55f00] font-bold text-white"
+                  >
+                    Testar cadastro de Propostas
+                  </a>
+                </div>
               </div>
             )}
 
@@ -579,6 +716,19 @@ export const InventoryAdminPortal: React.FC<InventoryAdminPortalProps> = ({ onGo
               </p>
             </div>
           </div>
+        ) : activeSection === 'proposals' ? (
+          <ProposalsPanel
+            token={token}
+            currentUser={currentUser}
+            onUnauthorized={handleUnauthorized}
+          />
+        ) : activeSection === 'intakes' ? (
+          <ContractIntakesPanel
+            token={token}
+            currentUser={currentUser}
+            onUnauthorized={handleUnauthorized}
+            onCreateInventoryFromIntake={(intake) => void handleCreateInventoryFromIntake(intake)}
+          />
         ) : activeSection === 'team' && currentUser.role === 'admin' ? (
           <TeamManagerPanel token={token} />
         ) : selectedContract ? (
