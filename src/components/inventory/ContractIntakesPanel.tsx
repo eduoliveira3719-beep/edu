@@ -12,8 +12,17 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  PenLine,
+  ShieldCheck,
+  FileEdit,
 } from 'lucide-react';
-import { ContractIntake, ContractIntakeStatus, TnkUserProfile } from '../../types';
+import {
+  ContractClauseSection,
+  ContractIntake,
+  ContractIntakeStatus,
+  SignableContractRecord,
+  TnkUserProfile,
+} from '../../types';
 import {
   buildClosingWhatsAppInviteUrl,
   buildContractClosingUrl,
@@ -28,12 +37,23 @@ import {
   parseBrlAmount,
   suggestContractNumber,
 } from '../../utils/contractIntake';
+import {
+  buildContractSignShareUrl,
+  buildContractSignWhatsAppInviteUrl,
+  formatDateTimeBrasilia,
+} from '../../utils/contractSign';
 import { generateTnkContractPdf } from '../../utils/contractPdf';
 import {
   deleteContractIntake,
   fetchContractIntakes,
   updateContractIntake,
 } from '../../services/contractIntakeApi';
+import {
+  createSignableContractLink,
+  fetchAllSignableContracts,
+  updateSignableContractClauses,
+} from '../../services/contractSignApi';
+import { ContractClausesEditorModal } from './ContractClausesEditorModal';
 
 interface ContractIntakesPanelProps {
   token: string;
@@ -61,18 +81,43 @@ export const ContractIntakesPanel: React.FC<ContractIntakesPanelProps> = ({
   const [draftNumbers, setDraftNumbers] = useState<Record<string, string>>({});
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [signRecords, setSignRecords] = useState<SignableContractRecord[]>([]);
+  const [signBusyId, setSignBusyId] = useState<string | null>(null);
+  const [copiedSignId, setCopiedSignId] = useState<string | null>(null);
+  const [editingClausesIntake, setEditingClausesIntake] = useState<ContractIntake | null>(null);
+  const [savingClauses, setSavingClauses] = useState<boolean>(false);
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://tnktransporteselogistica.com.br';
 
   const closingUrl = useMemo(
-    () => buildContractClosingUrl(typeof window !== 'undefined' ? window.location.origin : 'https://tnktransporteselogistica.com.br'),
-    []
+    () => buildContractClosingUrl(origin),
+    [origin]
   );
+
+  // Map latest signature record per intakeId (preferring signed over unsigned)
+  const signByIntakeId = useMemo(() => {
+    const map: Record<string, SignableContractRecord> = {};
+    for (const rec of signRecords) {
+      if (!rec.intakeId) continue;
+      const existing = map[rec.intakeId];
+      if (!existing) {
+        map[rec.intakeId] = rec;
+      } else if (existing.status !== 'assinado' && rec.status === 'assinado') {
+        map[rec.intakeId] = rec;
+      }
+    }
+    return map;
+  }, [signRecords]);
 
   const loadIntakes = useCallback(async () => {
     setLoading(true);
     setError('');
-    const res = await fetchContractIntakes(token);
+    const [res, signRes] = await Promise.all([
+      fetchContractIntakes(token),
+      fetchAllSignableContracts(token),
+    ]);
     setLoading(false);
-    if (res.unauthorized) {
+    if (res.unauthorized || signRes.unauthorized) {
       onUnauthorized();
       return;
     }
@@ -81,6 +126,9 @@ export const ContractIntakesPanel: React.FC<ContractIntakesPanelProps> = ({
       return;
     }
     setIntakes(res.intakes);
+    if (signRes.ok && signRes.records) {
+      setSignRecords(signRes.records);
+    }
   }, [token, onUnauthorized]);
 
   useEffect(() => {
@@ -124,8 +172,14 @@ export const ContractIntakesPanel: React.FC<ContractIntakesPanelProps> = ({
 
     setBusyId(intake.id);
     setError('');
+    const linkedSign = signByIntakeId[intake.id];
     try {
-      await generateTnkContractPdf(intake, { contractNumber: number, totalValue });
+      await generateTnkContractPdf(intake, {
+        contractNumber: number,
+        totalValue,
+        customClauses: linkedSign?.customClauses ?? null,
+        customNotes: linkedSign?.customNotes ?? null,
+      });
       const upd = await updateContractIntake(token, {
         id: intake.id,
         status: intake.status === 'pendente' ? 'contrato_gerado' : intake.status,
@@ -172,6 +226,131 @@ export const ContractIntakesPanel: React.FC<ContractIntakesPanelProps> = ({
     }
     setIntakes((prev) => prev.filter((x) => x.id !== intake.id));
     showTempFeedback('Fechamento removido.');
+  };
+
+  const handleCreateOrRefreshSignLink = async (intake: ContractIntake) => {
+    const number = (
+      draftNumbers[intake.id] ??
+      intake.contractNumber ??
+      suggestContractNumber(intake.protocol, intake.createdAt)
+    ).trim();
+    const rawVal = draftValues[intake.id];
+    const totalValue = rawVal !== undefined ? parseBrlAmount(rawVal) : intake.agreedTotalValue;
+
+    setSignBusyId(intake.id);
+    setError('');
+    const res = await createSignableContractLink(token, {
+      intakeId: intake.id,
+      contractNumber: number,
+      totalValue,
+    });
+    setSignBusyId(null);
+
+    if (res.unauthorized) {
+      onUnauthorized();
+      return;
+    }
+    if (!res.ok || !res.record) {
+      setError(res.error || 'Erro ao gerar link de assinatura.');
+      return;
+    }
+
+    setSignRecords((prev) => {
+      const rest = prev.filter((r) => r.id !== res.record!.id);
+      return [res.record!, ...rest];
+    });
+    showTempFeedback(
+      res.reused
+        ? 'Link de assinatura atualizado com os dados atuais!'
+        : 'Link de assinatura pronto! Copie ou envie no WhatsApp.'
+    );
+  };
+
+  const handleCopySignLink = async (intakeId: string, signUrl: string) => {
+    try {
+      await navigator.clipboard.writeText(signUrl);
+      setCopiedSignId(intakeId);
+      showTempFeedback('Link de assinatura copiado!');
+      window.setTimeout(() => setCopiedSignId(null), 2500);
+    } catch {
+      setError(`Copie manualmente: ${signUrl}`);
+    }
+  };
+
+  const handleDownloadSignedPdf = async (record: SignableContractRecord) => {
+    setSignBusyId(record.intakeId || record.id);
+    try {
+      await generateTnkContractPdf(record.intake, {
+        contractNumber: record.contractNumber,
+        totalValue: record.totalValue,
+        signature: record.evidence ?? null,
+        customClauses: record.customClauses ?? null,
+        customNotes: record.customNotes ?? null,
+      });
+      showTempFeedback(`PDF assinado do Contrato Nº ${record.contractNumber} baixado!`);
+    } catch {
+      setError('Erro ao gerar o PDF assinado.');
+    } finally {
+      setSignBusyId(null);
+    }
+  };
+
+  const handleSaveCustomClauses = async (
+    intake: ContractIntake,
+    payload: {
+      customClauses: ContractClauseSection[] | null;
+      customNotes: string | null;
+    }
+  ) => {
+    const number = (
+      draftNumbers[intake.id] ??
+      intake.contractNumber ??
+      suggestContractNumber(intake.protocol, intake.createdAt)
+    ).trim();
+    const rawVal = draftValues[intake.id];
+    const totalValue = rawVal !== undefined ? parseBrlAmount(rawVal) : intake.agreedTotalValue;
+    const existing = signByIntakeId[intake.id];
+
+    setSavingClauses(true);
+    setError('');
+
+    const res = existing && existing.status !== 'assinado'
+      ? await updateSignableContractClauses(token, {
+          id: existing.id,
+          customClauses: payload.customClauses,
+          customNotes: payload.customNotes,
+          contractNumber: number,
+          totalValue,
+        })
+      : await createSignableContractLink(token, {
+          intakeId: intake.id,
+          contractNumber: number,
+          totalValue,
+          customClauses: payload.customClauses,
+          customNotes: payload.customNotes,
+        });
+
+    setSavingClauses(false);
+
+    if (res.unauthorized) {
+      onUnauthorized();
+      return;
+    }
+    if (!res.ok || !res.record) {
+      setError(res.error || 'Erro ao salvar ajustes das cláusulas.');
+      return;
+    }
+
+    setSignRecords((prev) => {
+      const rest = prev.filter((r) => r.id !== res.record!.id);
+      return [res.record!, ...rest];
+    });
+    setEditingClausesIntake(null);
+    showTempFeedback(
+      payload.customClauses || payload.customNotes !== null
+        ? 'Cláusulas personalizadas salvas no link de assinatura!'
+        : 'Contrato restaurado para o texto padrão TNK.'
+    );
   };
 
   const filtered = useMemo(() => {
@@ -225,6 +404,15 @@ export const ContractIntakesPanel: React.FC<ContractIntakesPanelProps> = ({
           >
             <ExternalLink className="w-3.5 h-3.5 text-[#ff6a00]" />
             <span>Abrir Página</span>
+          </a>
+          <a
+            href="/assinar/exemplo"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="min-h-[42px] px-3.5 rounded-xl bg-[#1c202c] hover:bg-[#262c3d] border border-[#2f3548] text-gray-200 text-xs font-semibold flex items-center gap-1.5"
+          >
+            <PenLine className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Ver Assinatura</span>
           </a>
         </div>
       </div>
@@ -290,6 +478,11 @@ export const ContractIntakesPanel: React.FC<ContractIntakesPanelProps> = ({
                 : '';
             const parsedVal = parseBrlAmount(currentValStr);
             const split = parsedVal ? computePaymentSplit(parsedVal) : null;
+            const signRecord = signByIntakeId[intake.id];
+            const signUrl = signRecord
+              ? buildContractSignShareUrl(origin, signRecord.publicToken)
+              : '';
+            const isSigned = signRecord?.status === 'assinado' && Boolean(signRecord.evidence);
 
             return (
               <div
@@ -308,6 +501,18 @@ export const ContractIntakesPanel: React.FC<ContractIntakesPanelProps> = ({
                       <span className="text-gray-200 font-medium">{getIntakeStatusLabel(intake.status)}</span>
                       <span aria-hidden="true">·</span>
                       <span>{getMoveTypeLabel(intake.moveType)}</span>
+                      {isSigned && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-emerald-400 font-bold">Assinado eletronicamente</span>
+                        </>
+                      )}
+                      {signRecord && !isSigned && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-amber-300 font-semibold">Aguardando assinatura</span>
+                        </>
+                      )}
                     </div>
                     <h3 className="text-base font-bold text-white truncate">{intake.clientName}</h3>
                     <p className="text-xs text-gray-400">
@@ -406,6 +611,187 @@ export const ContractIntakesPanel: React.FC<ContractIntakesPanelProps> = ({
                       </div>
                     </div>
 
+                    {/* Electronic Signature via WhatsApp */}
+                    <div
+                      className={`p-4 rounded-xl border space-y-3 ${
+                        isSigned
+                          ? 'bg-[#0e1f17] border-emerald-500/35'
+                          : 'bg-[#14161f] border-[#262a3a]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <ShieldCheck
+                            className={`w-4 h-4 ${
+                              isSigned ? 'text-emerald-400' : 'text-[#ff6a00]'
+                            }`}
+                          />
+                          <h4 className="font-bold text-white text-xs">
+                            Assinatura pelo WhatsApp (sem certificado digital)
+                          </h4>
+                          {((signRecord?.customClauses && signRecord.customClauses.length > 0) ||
+                            (signRecord?.customNotes && signRecord.customNotes.trim().length > 0)) && (
+                            <span className="text-[10px] font-bold text-amber-300">
+                              · Cláusulas ajustadas
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`text-[11px] font-bold ${
+                            isSigned
+                              ? 'text-emerald-300'
+                              : signRecord
+                              ? 'text-amber-300'
+                              : 'text-gray-400'
+                          }`}
+                        >
+                          {isSigned
+                            ? 'Assinado eletronicamente'
+                            : signRecord
+                            ? 'Aguardando assinatura'
+                            : 'Link ainda não gerado'}
+                        </span>
+                      </div>
+
+                      {!signRecord && (
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <p className="text-[11px] text-gray-400 leading-relaxed">
+                            Gere um link exclusivo para o cliente ler o contrato e assinar com o dedo na tela do celular. Confira o Nº do contrato e o valor total acima antes de gerar.
+                          </p>
+                          <div className="flex flex-wrap gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setEditingClausesIntake(intake)}
+                              className="min-h-[40px] px-3.5 rounded-xl bg-[#1c202c] hover:bg-[#262c3d] border border-[#2f3548] text-gray-200 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <FileEdit className="w-3.5 h-3.5 text-[#ff6a00]" />
+                              <span>Ajustar cláusulas</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={signBusyId === intake.id}
+                              onClick={() => void handleCreateOrRefreshSignLink(intake)}
+                              className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                            >
+                              <PenLine className="w-3.5 h-3.5" />
+                              <span>
+                                {signBusyId === intake.id
+                                  ? 'Gerando...'
+                                  : 'Gerar Link para Assinatura'}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {signRecord && !isSigned && (
+                        <div className="space-y-2.5">
+                          <p className="text-[11px] font-mono text-[#ff6a00] break-all">
+                            {signUrl}
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleCopySignLink(intake.id, signUrl)}
+                              className="min-h-[38px] px-3.5 rounded-lg bg-[#ff6a00] hover:bg-[#e55f00] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                            >
+                              {copiedSignId === intake.id ? (
+                                <Check className="w-3.5 h-3.5" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {copiedSignId === intake.id ? 'Copiado' : 'Copiar Link'}
+                              </span>
+                            </button>
+                            <a
+                              href={buildContractSignWhatsAppInviteUrl(signRecord, signUrl)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[38px] px-3.5 rounded-lg bg-[#25d366] hover:bg-[#1fb858] text-black text-xs font-bold flex items-center gap-1.5"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>Enviar no WhatsApp</span>
+                            </a>
+                            <a
+                              href={signUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[38px] px-3.5 rounded-lg bg-[#1c202c] hover:bg-[#262c3d] border border-[#2f3548] text-gray-200 text-xs font-semibold flex items-center gap-1.5"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5 text-[#ff6a00]" />
+                              <span>Abrir como Cliente</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => setEditingClausesIntake(intake)}
+                              className="min-h-[38px] px-3 rounded-lg bg-[#1c202c] hover:bg-[#262c3d] border border-[#2f3548] text-gray-200 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <FileEdit className="w-3.5 h-3.5 text-[#ff6a00]" />
+                              <span>Ajustar cláusulas</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={signBusyId === intake.id}
+                              onClick={() => void handleCreateOrRefreshSignLink(intake)}
+                              className="min-h-[38px] px-3 rounded-lg bg-[#1c202c] hover:bg-[#262c3d] border border-[#2f3548] text-gray-300 text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+                            >
+                              Atualizar valor/nº no link
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {isSigned && signRecord.evidence && (
+                        <div className="space-y-3">
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                            <div className="bg-white rounded-lg p-2 inline-flex items-center justify-center border border-emerald-200 shrink-0 self-start">
+                              <img
+                                src={signRecord.evidence.signatureDataUrl}
+                                alt={`Assinatura de ${signRecord.evidence.signerName}`}
+                                className="h-12 w-auto object-contain"
+                              />
+                            </div>
+                            <div className="space-y-1 text-[11px] text-emerald-100/90">
+                              <p>
+                                <strong>Assinante:</strong> {signRecord.evidence.signerName} ({signRecord.evidence.signerCpf})
+                              </p>
+                              <p>
+                                <strong>Data/hora:</strong> {formatDateTimeBrasilia(signRecord.evidence.signedAt)}
+                              </p>
+                              <p>
+                                <strong>Código verificador:</strong>{' '}
+                                <span className="font-mono font-bold text-white">
+                                  {signRecord.evidence.verificationCode}
+                                </span>
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={signBusyId === intake.id}
+                              onClick={() => void handleDownloadSignedPdf(signRecord)}
+                              className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                            >
+                              <FileDown className="w-4 h-4" />
+                              <span>Baixar Contrato Assinado (PDF)</span>
+                            </button>
+                            <a
+                              href={signUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[40px] px-3.5 rounded-xl bg-[#13291f] hover:bg-[#1a382b] border border-emerald-500/35 text-emerald-200 text-xs font-semibold flex items-center gap-1.5"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>Ver Comprovante</span>
+                            </a>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <div className="flex flex-wrap gap-2">
                         <button
@@ -458,6 +844,43 @@ export const ContractIntakesPanel: React.FC<ContractIntakesPanelProps> = ({
           })}
         </div>
       )}
+
+      {editingClausesIntake && (() => {
+        const linked = signByIntakeId[editingClausesIntake.id];
+        const number = (
+          draftNumbers[editingClausesIntake.id] ??
+          editingClausesIntake.contractNumber ??
+          suggestContractNumber(editingClausesIntake.protocol, editingClausesIntake.createdAt)
+        ).trim();
+        const rawVal = draftValues[editingClausesIntake.id];
+        const totalValue =
+          rawVal !== undefined ? parseBrlAmount(rawVal) : editingClausesIntake.agreedTotalValue;
+        const isSignedModal = linked?.status === 'assinado' && Boolean(linked.evidence);
+
+        return (
+          <ContractClausesEditorModal
+            intake={editingClausesIntake}
+            contractNumber={number}
+            totalValue={totalValue}
+            initialCustomClauses={linked?.customClauses ?? null}
+            initialCustomNotes={linked?.customNotes ?? null}
+            isSigned={isSignedModal}
+            saving={savingClauses}
+            onClose={() => setEditingClausesIntake(null)}
+            onSave={(payload) => handleSaveCustomClauses(editingClausesIntake, payload)}
+            onDownloadPdf={async (payload) => {
+              await generateTnkContractPdf(editingClausesIntake, {
+                contractNumber: number,
+                totalValue,
+                signature: isSignedModal ? linked?.evidence ?? null : null,
+                customClauses: payload.customClauses,
+                customNotes: payload.customNotes,
+              });
+              showTempFeedback(`PDF do Contrato Nº ${number} gerado com os ajustes!`);
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };

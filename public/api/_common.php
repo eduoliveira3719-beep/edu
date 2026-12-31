@@ -10,6 +10,7 @@ define('TNK_INVENTORIES_FILE', TNK_STORAGE_DIR . '/inventories.json');
 define('TNK_CONTRACTS_FILE', TNK_STORAGE_DIR . '/inventory_contracts.json');
 define('TNK_INTAKES_FILE', TNK_STORAGE_DIR . '/contract_intakes.json');
 define('TNK_PROPOSALS_FILE', TNK_STORAGE_DIR . '/proposals.json');
+define('TNK_SIGNATURES_FILE', TNK_STORAGE_DIR . '/contract_signatures.json');
 define('TNK_ADMIN_FILE', TNK_STORAGE_DIR . '/admin.json');
 define('TNK_USERS_FILE', TNK_STORAGE_DIR . '/users.json');
 define('TNK_SECRET_FILE', TNK_STORAGE_DIR . '/.secret.json');

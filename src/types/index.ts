@@ -386,3 +386,38 @@ export interface MovingProposal {
   createdAt: string;
   updatedAt: string;
 }
+
+export type ContractSignatureStatus = 'aguardando_assinatura' | 'assinado';
+
+export interface ContractSignatureEvidence {
+  signedAt: string;
+  signerName: string;
+  signerCpf: string;
+  ip: string;
+  userAgent: string;
+  documentHash: string;
+  verificationCode: string;
+  signatureDataUrl: string;
+}
+
+export interface ContractClauseSection {
+  heading: string;
+  paragraphs: string[];
+}
+
+export interface SignableContractRecord {
+  id: string;
+  intakeId?: string | null;
+  protocol: string;
+  contractNumber: string;
+  totalValue: number | null;
+  publicToken: string;
+  status: ContractSignatureStatus;
+  intake: ContractIntake;
+  customClauses?: ContractClauseSection[] | null;
+  customNotes?: string | null;
+  evidence?: ContractSignatureEvidence | null;
+  createdAt: string;
+  updatedAt: string;
+}
+

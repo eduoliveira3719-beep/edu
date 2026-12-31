@@ -19,6 +19,7 @@ import { ClientInventoryPage } from './components/ClientInventoryPage';
 import { InventoryAdminPortal } from './components/inventory/InventoryAdminPortal';
 import { ClientContractPortal } from './components/inventory/ClientContractPortal';
 import { ContractClosingPage } from './components/ContractClosingPage';
+import { ContractSignPage } from './components/ContractSignPage';
 import { ProposalClientPage } from './components/ProposalClientPage';
 import { ProposalBuilderPreviewPage } from './components/ProposalBuilderPreviewPage';
 import { ProposalsStandalonePortal } from './components/ProposalsStandalonePortal';
@@ -28,6 +29,7 @@ import { QuoteResult, SavedQuote, SimulationData } from './types';
 import { buildMoveQuoteSummary, getWhatsAppUrl } from './utils/calculator';
 import { InventoryRouteMatch, parseInventoryRoute } from './utils/inventory';
 import { isContractClosingPath } from './utils/contractIntake';
+import { ContractSignRouteMatch, parseContractSignRoute } from './utils/contractSign';
 import { isProposalsAdminPath, parseProposalRoute } from './utils/proposals';
 import { DEFAULT_MOVE_ITEMS } from './data/defaultItems';
 import { saveQuoteToServer, ServerQuoteResult } from './services/api';
@@ -81,6 +83,9 @@ export default function App() {
   const [isProposalsAdminRoute, setIsProposalsAdminRoute] = useState<boolean>(() =>
     isProposalsAdminPath(window.location.pathname)
   );
+  const [contractSignRoute, setContractSignRoute] = useState<ContractSignRouteMatch>(() =>
+    parseContractSignRoute(window.location.pathname)
+  );
   const [currentView, setCurrentView] = useState<'home' | 'simulation' | 'result'>('home');
   const [isAdminOpen, setIsAdminOpen] = useState<boolean>(false);
   const [isVideoTipsOpen, setIsVideoTipsOpen] = useState<boolean>(false);
@@ -112,6 +117,7 @@ export default function App() {
       setIsClosingRoute(isContractClosingPath(window.location.pathname));
       setProposalRoute(parseProposalRoute(window.location.pathname));
       setIsProposalsAdminRoute(isProposalsAdminPath(window.location.pathname));
+      setContractSignRoute(parseContractSignRoute(window.location.pathname));
       const params = new URLSearchParams(window.location.search);
       if (params.get('autostart') === '1') {
         setCurrentView('simulation');
@@ -127,12 +133,19 @@ export default function App() {
   }, []);
 
   const handleGoHome = () => {
-    if (inventoryRoute.mode !== 'none' || isClosingRoute || proposalRoute.matched || isProposalsAdminRoute) {
+    if (
+      inventoryRoute.mode !== 'none' ||
+      isClosingRoute ||
+      proposalRoute.matched ||
+      isProposalsAdminRoute ||
+      contractSignRoute.matched
+    ) {
       window.history.pushState({}, '', '/');
       setInventoryRoute({ mode: 'none' });
       setIsClosingRoute(false);
       setProposalRoute({ matched: false });
       setIsProposalsAdminRoute(false);
+      setContractSignRoute({ matched: false });
     }
     setCurrentView('home');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -144,6 +157,7 @@ export default function App() {
     setIsClosingRoute(true);
     setProposalRoute({ matched: false });
     setIsProposalsAdminRoute(false);
+    setContractSignRoute({ matched: false });
     setIsAdminOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -154,6 +168,7 @@ export default function App() {
     setIsClosingRoute(false);
     setProposalRoute({ matched: false });
     setIsProposalsAdminRoute(false);
+    setContractSignRoute({ matched: false });
     setIsAdminOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -165,6 +180,7 @@ export default function App() {
     setIsClosingRoute(false);
     setProposalRoute({ matched: false });
     setIsProposalsAdminRoute(false);
+    setContractSignRoute({ matched: false });
     setIsAdminOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -290,6 +306,15 @@ export default function App() {
       return <ProposalBuilderPreviewPage onGoHome={handleGoHome} />;
     }
     return <ProposalClientPage publicToken={proposalRoute.token} onGoHome={handleGoHome} />;
+  }
+
+  if (contractSignRoute.matched && contractSignRoute.token) {
+    return (
+      <ContractSignPage
+        publicToken={contractSignRoute.token}
+        onGoHome={handleGoHome}
+      />
+    );
   }
 
   if (isClosingRoute) {
